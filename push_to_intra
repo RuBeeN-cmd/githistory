@@ -1,0 +1,395 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+# Color codes
+RED="\033[0;31m"
+GREEN="\033[0;32m"
+YELLOW="\033[0;33m"
+BOLD_YELLOW="\033[1;33m"
+CYAN="\033[0;36m"
+RESET="\033[0m"
+
+function print_error() {
+    echo -e "${RED}[ERROR]${RESET} $1"
+}
+
+function print_info() {
+    echo -e "${CYAN}[INFO]${RESET} $1"
+}
+
+function print_success() {
+    echo -e "${GREEN}[SUCCESS]${RESET} $1"
+}
+
+function add_remote() {
+    local remote_name="intra"
+    local remote_url="$1"
+
+    if git remote | grep -q "^${remote_name}$"; then
+        print_info "Remote '${remote_name}' already exists. Skipping add."
+    else
+        print_info "Adding remote '${remote_name}' with URL '${remote_url}'..."
+        if git remote add "${remote_name}" "${remote_url}"; then
+            print_success "Remote '${remote_name}' added successfully."
+        else
+            print_error "Failed to add remote '${remote_name}'."
+            exit 1
+        fi
+    fi
+}
+
+function push_remote() {
+    local remote_name="intra"
+    local branch_name="main"
+
+    print_info "Pushing branch '${branch_name}' to remote '${remote_name}'..."
+    if git push "${remote_name}" "${branch_name}"; then
+        print_success "Branch '${branch_name}' pushed to '${remote_name}' successfully."
+    else
+        print_error "Failed to push branch '${branch_name}' to '${remote_name}'."
+        exit 1
+    fi
+}
+
+function is_time_in_school() {
+    local time="$1"
+    local commit_hour="${time%%:*}"
+    commit_hour=$((10#$commit_hour))
+
+    if [[ $commit_hour -ge 8 && $commit_hour -le 20 ]]; then
+        return 0
+    else
+        return 1
+    fi
+}
+
+function generate_random_time() {
+    local start_time="$1"  # Format: HH:MM[:SS]
+    local end_time="$2"    # Format: HH:MM[:SS]
+
+    # Extract hours, minutes, and optional seconds from start_time
+    local start_hour=${start_time%%:*}
+    local start_minute_second=${start_time#*:}
+    local start_minute=${start_minute_second%%:*}
+    local start_second=${start_minute_second#*:}
+    if [[ "$start_second" == "$start_minute_second" ]]; then
+        start_second=0
+    fi
+
+    # Extract hours, minutes, and optional seconds from end_time
+    local end_hour=${end_time%%:*}
+    local end_minute_second=${end_time#*:}
+    local end_minute=${end_minute_second%%:*}
+    local end_second=${end_minute_second#*:}
+    if [[ "$end_second" == "$end_minute_second" ]]; then
+        end_second=59
+    fi
+
+    # Convert start and end times to total seconds since midnight
+    local start_total_seconds=$((10#$start_hour * 3600 + 10#$start_minute * 60 + 10#$start_second))
+    local end_total_seconds=$((10#$end_hour * 3600 + 10#$end_minute * 60 + 10#$end_second))
+
+    # If end is less than start, swap them (optional safety)
+    if [[ $end_total_seconds -lt $start_total_seconds ]]; then
+        local temp=$start_total_seconds
+        start_total_seconds=$end_total_seconds
+        end_total_seconds=$temp
+    fi
+
+    # Generate random seconds within the range
+    local random_total_seconds=$((RANDOM % (end_total_seconds - start_total_seconds + 1) + start_total_seconds))
+
+    # Convert back to hours, minutes, and seconds
+    local random_hour=$((random_total_seconds / 3600))
+    local random_minute=$(((random_total_seconds % 3600) / 60))
+    local random_second=$((random_total_seconds % 60))
+
+    printf "%02d:%02d:%02d\n" "$random_hour" "$random_minute" "$random_second"
+}
+
+function is_date_in_file() {
+    local date_to_check="$1"
+    local file="$2"
+
+    if [[ ! -f "$file" ]]; then
+        echo "File not found: $file"
+        return 2
+    fi
+
+    if jq -e --arg date "$date_to_check" 'index($date)' "$file" > /dev/null; then
+        return 0
+    else
+        return 1
+    fi
+}
+
+function swap_day_month() {
+    local date="$1"
+    local day="${date%%/*}"
+    local month="${date#*/}"
+    month="${month%%/*}"
+    local year="${date##*/}"
+
+    echo "$month/$day/$year"
+}
+
+function find_closest_date() {
+    local date_to_check="$1"
+    local file="$2"
+
+    local dates=$(jq -r '.[]' "$file")
+    local closest_date=""
+    local min_diff=$(( 365 * 24 * 60 * 60 * 5 ))
+    local closest_diff=0
+
+    local swapped_date=$(swap_day_month "$date_to_check")
+
+    local date_seconds=$(date -d "$swapped_date" +%s)
+
+    for date in $dates; do
+        local swapped_file_date=$(swap_day_month "$date")
+        local current_seconds=$(date -d "$swapped_file_date" +%s)
+        local diff=$((date_seconds - current_seconds))
+
+        diff=${diff#-}
+
+        if [[ $diff -lt $min_diff ]]; then
+            min_diff=$diff
+            closest_date=$date
+            closest_diff=$diff
+        fi
+    done
+
+    if [[ -n "$closest_date" ]]; then
+        echo "$closest_date"
+    fi
+}
+
+function is_valid_time() {
+    local time="$1"
+
+    if [[ "$time" =~ ^([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])$ ]]; then
+        return 1
+    fi
+    return 0
+}
+
+function is_valid_date() {
+    local date="$1"
+
+    if [[ "$date" =~ ^[0-3][0-9]/[0-1][0-9]/[0-9]{4}$ ]]; then
+        return 1
+    fi
+    return 0
+}
+
+function is_valid_datetime()
+{
+    local datetime="$1"
+    local time=$(echo "$datetime" | cut -d' ' -f1)
+    local date=$(echo "$datetime" | cut -d' ' -f2)
+
+    if is_valid_time "$time" && is_valid_date "$date"; then
+        return 1
+    fi
+    return 0
+}
+
+function ask_for_time_or_default() {
+    local default="$1"
+
+    read -p "Enter a new time (HH:MM:SS) or press Enter to use '$default': " time < /dev/tty
+    if [[ ! -z "$time" ]]; then
+        if ! is_valid_time "$time"; then
+            echo "Invalid time format. Please enter the time in HH:MM:SS format.\n"
+            ask_for_time_or_default "$default"
+        fi
+    	echo "$time"
+	else
+		echo "$default"
+    fi
+}
+
+function ask_for_datetime_or_default() {
+    local default_datetime="$1"
+
+    read -p "Enter a new datetime (HH:MM:SS dd/mm/yyyy) or press [y] to use '$default_datetime': " datetime < /dev/tty
+    if [[ ! -z "$datetime" ]]; then
+        if [ "$datetime" = "y" ]; then
+            echo "$default_datetime"
+            return
+        elif is_valid_datetime $datetime; then
+            echo "$datetime"
+            return
+        fi
+    fi
+    ask_for_datetime_or_default "$default_datetime"
+}
+
+convert_datetime() {
+    local time_input="$1"
+    local date_input="$2"
+
+    local day="${date_input%%/*}"
+    local rest="${date_input#*/}"
+    local month="${rest%%/*}"
+    local year="${rest#*/}"
+
+    local iso_date="${year}-${month}-${day}"
+
+    local datetime="${iso_date} ${time_input}"
+
+    TZ="Europe/Paris" date -d "$datetime" +"%a %b %d %H:%M %Y %z"
+}
+
+change_commit_date() {
+    local commit_hash="$1"
+    local new_date="$2"
+
+
+    git filter-branch -f --env-filter "
+        if [ \$GIT_COMMIT = $commit_hash ]
+        then
+            export GIT_AUTHOR_DATE='$new_date'
+            export GIT_COMMITTER_DATE='$new_date'
+        fi
+    " -- --all
+
+    echo "Date for commit $commit_hash changed to $new_date."
+    echo "Don't forget to force push if this is a remote branch: git push --force"
+}
+
+function iter_through_commit() {
+    local date_file="$1"
+    local auto_validation="$2"
+	if [ "$#" = 3 ]; then
+	    local commit_hash="$3"
+		local commits=($(git rev-list --reverse $commit_hash..HEAD))
+	else
+    	local commits=($(git rev-list --reverse HEAD))
+	fi
+
+    local total_commits=${#commits[@]}
+    local total_commits_string="$total_commits"
+    local width=${#total_commits_string}
+    local last_valid_commit_date=""
+    local last_valid_commit_time=""
+	local last_commit=""
+    for ((i=0; i<total_commits; i++)); do
+        local commit_id="${commits[$i]}"
+        read commit_date commit_time <<< $(git show -s --format="%ad" --date=format:"%d/%m/%Y %H:%M:%S" "$commit_id")
+        
+        if is_date_in_file "$commit_date" "$date_file"; then
+            if is_time_in_school "$commit_time"; then
+                printf "${BOLD_YELLOW}[%${width}d]${RESET}: ${GREEN}${commit_time} ${commit_date}${RESET}, ${commit_id}\n" "$((i + 1))"
+                last_valid_commit_date="$commit_date"
+                last_valid_commit_time="$commit_time"
+            else
+                printf "${BOLD_YELLOW}[%${width}d]${RESET}: ${RED}${commit_time}${RESET} ${GREEN}${commit_date}${RESET}, ${commit_id}\n" "$((i + 1))"
+                local min_time="08:00:00"
+                if [ "$last_valid_commit_date" = "$commit_date" ]; then
+                    min_time=$last_valid_commit_time
+                fi
+                local max_time="20:00:00"
+                if [[ $i -lt $((total_commits - 1)) ]]; then
+                    local next_commit_id="${commits[$((i+1))]}"
+                    read next_commit_date next_commit_time <<< $(git show -s --format="%ad" --date=format:"%d/%m/%Y %H:%M:%S" "$next_commit_id")
+                    if [ "$next_commit_date" = "$commit_date" ]; then
+                        max_time=$next_commit_time
+                    fi # need to check if next is out of range and will be same day. 
+                fi
+                local new_time=$(generate_random_time "$min_time" "$max_time")
+                if [ "$auto_validation" = "0" ]; then
+                    new_time=$(ask_for_time_or_default "$new_time")
+                fi
+                printf "${YELLOW}Changing commit datetime to ${commit_date} ${new_time}.${RESET}\n"
+                local full_date_format="$(convert_datetime "$new_time" "$commit_date")"
+            	change_commit_date "$commit_id" "$full_date_format"
+                last_valid_commit_date="$commit_date"
+                last_valid_commit_time="$new_time"
+				iter_through_commit "$date_file" "$auto_validation" "$last_commit"
+				return
+            fi
+        else
+            printf "${BOLD_YELLOW}[%${width}d]${RESET}: ${RED}${commit_time} ${commit_date}${RESET}, ${commit_id}\n" "$((i + 1))"
+            local new_date=$(find_closest_date ${commit_date} ${date_file})
+            local min_time="08:00:00"
+            if [ "$last_valid_commit_date" = "$new_date" ]; then
+                min_time=$last_valid_commit_time
+            fi
+            local max_time="20:00:00"
+            if [[ $i -lt $((total_commits - 1)) ]]; then
+                local next_commit_id="${commits[$((i+1))]}"
+                read next_commit_date next_commit_time <<< $(git show -s --format="%ad" --date=format:"%d/%m/%Y %H:%M:%S" "$next_commit_id")
+                if [ "$next_commit_date" = "$new_date" ]; then
+                    max_time=$next_commit_time
+                fi # need to check if next is out of range and will be same day. 
+            fi
+            local new_time=$(generate_random_time "$min_time" "$max_time")
+            if [ "$auto_validation" = "0" ]; then
+                local new_datetime=$(ask_for_datetime_or_default "$new_time $new_date")
+                new_time=$(echo "$datetime" | cut -d' ' -f1)
+                new_date=$(echo "$datetime" | cut -d' ' -f2)
+            fi
+            printf "${YELLOW}Changing commit datetime to ${new_time} ${new_date}.${RESET}\n"
+            local full_date_format="$(convert_datetime "$new_time" "$new_date")"
+            change_commit_date "$commit_id" "$full_date_format"
+            last_valid_commit_date="$new_date"
+            last_valid_commit_time="$new_time"
+        fi
+		last_commit="$commit_id"
+    done
+}
+
+
+function check_commits() {
+    local date_file="$1"
+
+    local commits=($(git rev-list --reverse HEAD))
+    local total_commits=${#commits[@]}
+    local total_commits_string="$total_commits"
+    local width=${#total_commits_string}
+    for ((i=0; i<total_commits; i++)); do
+        local commit_id="${commits[$i]}"
+        read commit_date commit_time <<< $(git show -s --format="%ad" --date=format:"%d/%m/%Y %H:%M:%S" "$commit_id")
+        
+        if is_date_in_file "$commit_date" "$date_file"; then
+            if is_time_in_school "$commit_time"; then
+                printf "${BOLD_YELLOW}[%${width}d]${RESET}: ${GREEN}${commit_time} ${commit_date}${RESET}, ${commit_id}\n" "$((i + 1))"
+            else
+                printf "${BOLD_YELLOW}[%${width}d]${RESET}: ${RED}${commit_time}${RESET} ${GREEN}${commit_date}${RESET}, ${commit_id}\n" "$((i + 1))"
+            fi
+        else
+            printf "${BOLD_YELLOW}[%${width}d]${RESET}: ${RED}${commit_time} ${commit_date}${RESET}, ${commit_id}\n" "$((i + 1))"
+        fi
+    done
+}
+
+function print_usage() {
+    printf "${BOLD_YELLOW}Usage:${RESET} $0 [-y] <calendar-path>\n"
+}
+
+
+### Main execution
+
+if [ "$#" = 1 ]; then
+    calendar_path="$1"
+    iter_through_commit "$calendar_path" "0"
+elif [ "$#" = 2 ]; then
+    if [ "$1" = "-y" ]; then
+        calendar_path="$2"
+        iter_through_commit "$calendar_path" "1"
+    elif [ "$1" = "-c" ]; then
+        calendar_path="$2"
+        check_commits "$calendar_path"
+    else
+        print_usage
+        exit 1
+    fi
+else
+    print_usage
+    exit 1
+fi
+
+
